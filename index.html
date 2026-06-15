@@ -1,482 +1,532 @@
-```react
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Upload, Play, FileText, Trash2, ChevronLeft, Music, AlertCircle, GripVertical } from 'lucide-react';
-
-export default function App() {
-  const [files, setFiles] = useState([]);
-  const [mode, setMode] = useState('list'); // 'list' | 'viewer'
-  const [currentFileIndex, setCurrentFileIndex] = useState(0);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(0);
-  const [pdfDoc, setPdfDoc] = useState(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [pdfjsLoaded, setPdfjsLoaded] = useState(false);
-  const [showUI, setShowUI] = useState(true);
-
-  const canvasRef = useRef(null);
-  const renderContextRef = useRef(null);
-  
-  // ドラッグ＆ドロップ並び替え用のステート
-  const [draggedIndex, setDraggedIndex] = useState(null);
-
-  // PDF.jsの動的読み込み
-  useEffect(() => {
-    if (window.pdfjsLib) {
-      setPdfjsLoaded(true);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
-    script.onload = () => {
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-      setPdfjsLoaded(true);
-    };
-    document.head.appendChild(script);
-  }, []);
-
-  // ファイル追加処理
-  const handleFiles = (selectedFilesList) => {
-    const selectedFiles = Array.from(selectedFilesList).filter(f => f.type === 'application/pdf');
-    const newFiles = selectedFiles.map(f => ({
-      id: crypto.randomUUID(),
-      file: f,
-      name: f.name.replace('.pdf', '')
-    }));
-    setFiles(prev => [...prev, ...newFiles]);
-  };
-
-  const handleFileInput = (e) => {
-    handleFiles(e.target.files);
-    e.target.value = ''; // Reset
-  };
-
-  const onDragOverUpload = (e) => e.preventDefault();
-  const onDropUpload = (e) => {
-    e.preventDefault();
-    handleFiles(e.dataTransfer.files);
-  };
-
-  const removeFile = (id) => {
-    setFiles(files.filter(f => f.id !== id));
-  };
-
-  const clearFiles = () => {
-    if (window.confirm('すべての曲を削除しますか？')) {
-      setFiles([]);
-    }
-  };
-
-  // --- リストのドラッグ＆ドロップ並び替え処理 ---
-  const onDragStartList = (e, index) => {
-    setDraggedIndex(index);
-    // ドラッグ中の見た目を少し半透明にする
-    e.dataTransfer.effectAllowed = 'move';
-    // Firefox対応のため空のデータセット
-    e.dataTransfer.setData('text/plain', index);
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>PDF Setlist Viewer</title>
     
-    // ドラッグ中のゴーストイメージ（プレビュー）を少し遅らせて設定
-    setTimeout(() => {
-      e.target.classList.add('opacity-50');
-    }, 0);
-  };
-
-  const onDragOverList = (e, index) => {
-    e.preventDefault(); // ドロップを許可
-    e.dataTransfer.dropEffect = 'move';
+    <!-- スタイリング用 (Tailwind CSS) -->
+    <script src="https://cdn.tailwindcss.com"></script>
     
-    if (draggedIndex === null || draggedIndex === index) return;
-
-    // リストの順番をリアルタイムに入れ替える
-    const newFiles = [...files];
-    const draggedItem = newFiles[draggedIndex];
+    <!-- PDF処理用 (PDF.js) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     
-    // ドラッグ元のアイテムを削除し、新しい位置に挿入
-    newFiles.splice(draggedIndex, 1);
-    newFiles.splice(index, 0, draggedItem);
+    <!-- アイコン用 (Lucide) -->
+    <script src="https://unpkg.com/lucide@latest"></script>
     
-    setFiles(newFiles);
-    setDraggedIndex(index); // 現在のインデックスを更新
-  };
+    <!-- スマホ・PC両対応のドラッグ並び替え用 (SortableJS) -->
+    <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
 
-  const onDragEndList = (e) => {
-    setDraggedIndex(null);
-    e.target.classList.remove('opacity-50');
-  };
-  // ------------------------------------------
+    <style>
+        /* ドラッグ中の背景色 */
+        .sortable-ghost {
+            opacity: 0.4;
+            background-color: #f1f5f9;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 font-sans min-h-screen">
 
-  // キャンバスへの描画処理
-  const renderPage = useCallback(async (doc, pageNum) => {
-    if (!doc || !canvasRef.current) return;
-    
-    try {
-      const page = await doc.getPage(pageNum);
-      const canvas = canvasRef.current;
-      const ctx = canvas.getContext('2d');
+    <!-- 初期化中の画面 -->
+    <div id="init-screen" class="min-h-screen bg-slate-900 flex items-center justify-center text-white">
+        <div class="animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent"></div>
+        <span class="ml-4 font-medium">システムを準備中...</span>
+    </div>
 
-      if (renderContextRef.current) {
-        renderContextRef.current.cancel();
-      }
+    <!-- アプリ本体 -->
+    <div id="app-screen" class="hidden">
+        
+        <!-- ==========================================
+             1. セットリスト作成モード (List View)
+        =========================================== -->
+        <div id="list-view" class="max-w-3xl mx-auto p-4 sm:p-6 pb-32">
+            <header class="mb-8 mt-4 text-center">
+                <h1 class="text-3xl font-bold flex items-center justify-center gap-3 text-slate-800">
+                    <i data-lucide="music" class="text-blue-600 w-8 h-8"></i>
+                    Setlist Viewer
+                </h1>
+                <p class="text-slate-500 mt-2">複数のPDF楽譜を連続で演奏</p>
+            </header>
 
-      const viewport = page.getViewport({ scale: 1 });
-      const container = canvas.parentElement;
-      
-      const padding = 20; 
-      const scale = Math.min(
-        (container.clientWidth - padding) / viewport.width,
-        (container.clientHeight - padding) / viewport.height
-      );
-      
-      const dpr = window.devicePixelRatio || 1;
-      const scaledViewport = page.getViewport({ scale: scale * dpr });
+            <!-- ドラッグ＆ドロップエリア -->
+            <div id="drop-zone" class="border-2 border-dashed border-blue-300 rounded-xl bg-blue-50/50 p-8 text-center transition-colors hover:bg-blue-50 cursor-pointer mb-8">
+                <input type="file" multiple accept="application/pdf" class="hidden" id="file-upload" />
+                <i data-lucide="upload" class="mx-auto text-blue-500 mb-4 w-12 h-12"></i>
+                <p class="text-lg font-medium text-slate-700">PDFファイルをタップして選択、<br class="sm:hidden" />またはここにドロップ</p>
+                <p class="text-sm text-slate-500 mt-2">※ファイルはサーバーに送信されず、端末内だけで処理されます。</p>
+            </div>
 
-      canvas.width = scaledViewport.width;
-      canvas.height = scaledViewport.height;
-      canvas.style.width = `${scaledViewport.width / dpr}px`;
-      canvas.style.height = `${scaledViewport.height / dpr}px`;
+            <!-- リストが存在しない場合 -->
+            <div id="empty-state" class="text-center py-12 flex flex-col items-center justify-center text-slate-400 bg-white rounded-xl border border-slate-200 border-dashed">
+                <i data-lucide="alert-circle" class="w-12 h-12 mb-4 opacity-50"></i>
+                <p>楽譜(PDF)が追加されていません。</p>
+            </div>
 
-      const renderContext = {
-        canvasContext: ctx,
-        viewport: scaledViewport
-      };
-      
-      renderContextRef.current = page.render(renderContext);
-      await renderContextRef.current.promise;
-    } catch (err) {
-      if (err.name !== 'RenderingCancelledException') {
-        console.error('Render error:', err);
-      }
-    }
-  }, []);
-
-  // PDFファイルの読み込み
-  const loadPdf = useCallback(async (file, pageToLoad = 1) => {
-    if (!window.pdfjsLib) return;
-    setIsLoading(true);
-    try {
-      const arrayBuffer = await file.arrayBuffer();
-      const loadingTask = window.pdfjsLib.getDocument({ data: arrayBuffer });
-      const doc = await loadingTask.promise;
-      
-      setPdfDoc(doc);
-      setTotalPages(doc.numPages);
-      
-      const targetPage = pageToLoad === 'last' ? doc.numPages : pageToLoad;
-      setCurrentPage(targetPage);
-      
-      await renderPage(doc, targetPage);
-    } catch (err) {
-      console.error("PDF load error:", err);
-      alert("PDFの読み込みに失敗しました。");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [renderPage]);
-
-  // 演奏モードの開始
-  const startViewer = (startIndex = 0) => {
-    if (files.length === 0) return;
-    setCurrentFileIndex(startIndex);
-    setMode('viewer');
-    loadPdf(files[startIndex].file, 1);
-  };
-
-  // ページ移動処理
-  const goToNextPage = useCallback(() => {
-    if (isLoading) return;
-    if (currentPage < totalPages) {
-      const nextPage = currentPage + 1;
-      setCurrentPage(nextPage);
-      renderPage(pdfDoc, nextPage);
-    } else if (currentFileIndex < files.length - 1) {
-      const nextIndex = currentFileIndex + 1;
-      setCurrentFileIndex(nextIndex);
-      loadPdf(files[nextIndex].file, 1);
-    } else {
-      setShowUI(true);
-    }
-  }, [currentPage, totalPages, currentFileIndex, files, pdfDoc, isLoading, loadPdf, renderPage]);
-
-  const goToPrevPage = useCallback(() => {
-    if (isLoading) return;
-    if (currentPage > 1) {
-      const prevPage = currentPage - 1;
-      setCurrentPage(prevPage);
-      renderPage(pdfDoc, prevPage);
-    } else if (currentFileIndex > 0) {
-      const prevIndex = currentFileIndex - 1;
-      setCurrentFileIndex(prevIndex);
-      loadPdf(files[prevIndex].file, 'last');
-    }
-  }, [currentPage, currentFileIndex, files, pdfDoc, isLoading, loadPdf, renderPage]);
-
-  // ウィンドウリサイズ対応
-  useEffect(() => {
-    if (mode !== 'viewer' || !pdfDoc) return;
-    
-    let timeoutId = null;
-    const handleResize = () => {
-      clearTimeout(timeoutId);
-      timeoutId = setTimeout(() => {
-        renderPage(pdfDoc, currentPage);
-      }, 300);
-    };
-    
-    window.addEventListener('resize', handleResize);
-    return () => {
-      window.removeEventListener('resize', handleResize);
-      clearTimeout(timeoutId);
-    };
-  }, [mode, pdfDoc, currentPage, renderPage]);
-
-  // キーボードイベントハンドラ
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (mode !== 'viewer') return;
-      
-      if (['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter'].includes(e.key)) {
-        e.preventDefault();
-        goToNextPage();
-      } 
-      else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) {
-        e.preventDefault();
-        goToPrevPage();
-      } 
-      else if (e.key === 'Escape') {
-        setMode('list');
-      }
-    };
-    
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [mode, goToNextPage, goToPrevPage]);
-
-  // UIの自動非表示ロジック
-  useEffect(() => {
-    if (mode !== 'viewer') return;
-    let timeout;
-    const hideUI = () => setShowUI(false);
-    const show = () => {
-      setShowUI(true);
-      clearTimeout(timeout);
-      timeout = setTimeout(hideUI, 3000);
-    };
-    
-    window.addEventListener('mousemove', show);
-    window.addEventListener('touchstart', show, { passive: true });
-    show();
-    
-    return () => {
-      window.removeEventListener('mousemove', show);
-      window.removeEventListener('touchstart', show);
-      clearTimeout(timeout);
-    };
-  }, [mode]);
-
-
-  if (!pdfjsLoaded) {
-    return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white">
-        <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent"></div>
-        <span className="ml-4">システムを初期化中...</span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans">
-      
-      {/* 1. セットリスト作成モード */}
-      {mode === 'list' && (
-        <div className="max-w-3xl mx-auto p-4 sm:p-6 pb-32">
-          <header className="mb-8 mt-4 text-center">
-            <h1 className="text-3xl font-bold flex items-center justify-center gap-3 text-slate-800">
-              <Music className="text-blue-600" size={32} />
-              Setlist Viewer
-            </h1>
-            <p className="text-slate-500 mt-2">複数のPDF楽譜を連続で演奏</p>
-          </header>
-
-          {/* ドラッグ＆ドロップアップロードエリア */}
-          <div 
-            className="border-2 border-dashed border-blue-300 rounded-xl bg-blue-50/50 p-8 text-center transition-colors hover:bg-blue-50 cursor-pointer mb-8"
-            onDragOver={onDragOverUpload}
-            onDrop={onDropUpload}
-            onClick={() => document.getElementById('file-upload').click()}
-          >
-            <input 
-              type="file" 
-              multiple 
-              accept="application/pdf" 
-              className="hidden" 
-              id="file-upload" 
-              onChange={handleFileInput} 
-            />
-            <Upload className="mx-auto text-blue-500 mb-4" size={48} />
-            <p className="text-lg font-medium text-slate-700">PDFファイルをタップして選択、<br className="sm:hidden" />またはここにドロップ</p>
-            <p className="text-sm text-slate-500 mt-2">※ファイルはこの端末内だけで処理されます。</p>
-          </div>
-
-          {/* リスト表示 */}
-          {files.length > 0 ? (
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-              <div className="flex justify-between items-center p-4 border-b border-slate-100 bg-slate-50">
-                <h2 className="font-bold text-slate-700">セットリスト ({files.length}曲)</h2>
-                <div className="flex items-center gap-4">
-                  <span className="text-xs text-slate-400 hidden sm:inline-block">※ドラッグして並べ替え</span>
-                  <button onClick={clearFiles} className="text-red-500 text-sm flex items-center hover:bg-red-50 px-2 py-1 rounded transition">
-                    <Trash2 size={16} className="mr-1" /> 全て削除
-                  </button>
+            <!-- リストが存在する場合 -->
+            <div id="list-container" class="hidden bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                <div class="flex justify-between items-center p-4 border-b border-slate-100 bg-slate-50">
+                    <h2 class="font-bold text-slate-700" id="list-title">セットリスト</h2>
+                    <div class="flex items-center gap-4">
+                        <span class="text-xs text-slate-400 hidden sm:inline-block">※三本線をドラッグして並べ替え</span>
+                        <button id="clear-all-btn" class="text-red-500 text-sm flex items-center hover:bg-red-50 px-2 py-1 rounded transition">
+                            <i data-lucide="trash-2" class="w-4 h-4 mr-1"></i> 全て削除
+                        </button>
+                    </div>
                 </div>
-              </div>
-              <ul className="divide-y divide-slate-100">
-                {files.map((fileObj, index) => (
-                  <li 
-                    key={fileObj.id} 
-                    className={`p-3 sm:p-4 flex items-center justify-between group bg-white transition-shadow
-                      ${draggedIndex === index ? 'opacity-50 shadow-inner' : 'hover:bg-slate-50'}
-                    `}
-                    draggable="true"
-                    onDragStart={(e) => onDragStartList(e, index)}
-                    onDragOver={(e) => onDragOverList(e, index)}
-                    onDragEnd={onDragEndList}
-                    // モバイルでのドラッグを少しでもやりやすくするためのスタイル
-                    style={{ touchAction: 'none' }}
-                  >
-                    <div className="flex items-center flex-1 min-w-0 mr-4 cursor-grab active:cursor-grabbing">
-                      {/* ドラッグ用ハンドルアイコン */}
-                      <div className="text-slate-300 mr-2 hover:text-slate-500">
-                        <GripVertical size={20} />
-                      </div>
-                      <div className="w-6 text-right text-slate-400 font-mono text-sm mr-3 select-none">
-                        {index + 1}.
-                      </div>
-                      <FileText className="text-blue-400 mr-3 flex-shrink-0" size={20} />
-                      <span className="font-medium text-slate-700 truncate select-none" title={fileObj.name}>
-                        {fileObj.name}
-                      </span>
+                
+                <!-- リスト本体 (JavaScriptで生成) -->
+                <ul id="setlist" class="divide-y divide-slate-100"></ul>
+            </div>
+
+            <!-- 演奏開始ボタン -->
+            <div id="start-btn-container" class="hidden fixed bottom-6 left-0 right-0 flex justify-center z-10">
+                <button id="start-btn" class="bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-600/30 px-8 py-4 rounded-full font-bold text-lg flex items-center transition-transform transform hover:scale-105 active:scale-95">
+                    <i data-lucide="play" class="w-6 h-6 mr-2 fill-current"></i>
+                    演奏モードを開始
+                </button>
+            </div>
+        </div>
+
+
+        <!-- ==========================================
+             2. ビューア(演奏)モード (Viewer View)
+        =========================================== -->
+        <div id="viewer-view" class="fixed inset-0 bg-slate-950 flex-col justify-center items-center overflow-hidden select-none touch-none hidden">
+            
+            <!-- PDF描画キャンバス -->
+            <div class="relative w-full h-full flex justify-center items-center">
+                <canvas id="pdf-canvas" class="max-w-full max-h-full object-contain bg-white transition-opacity duration-300"></canvas>
+            </div>
+
+            <!-- クリック領域 -->
+            <div class="absolute inset-0 flex z-10">
+                <div id="prev-zone" class="w-[30%] h-full cursor-pointer"></div>
+                <div id="next-zone" class="w-[70%] h-full cursor-pointer"></div>
+            </div>
+
+            <!-- トップUI -->
+            <div id="top-ui" class="absolute top-0 left-0 right-0 p-4 bg-gradient-to-b from-black/80 to-transparent z-20 transition-opacity duration-500">
+                <div class="flex justify-between items-start text-white max-w-7xl mx-auto">
+                    <button id="back-to-list-btn" class="p-3 -ml-3 rounded-full hover:bg-white/20 transition flex items-center backdrop-blur-sm pointer-events-auto">
+                        <i data-lucide="chevron-left" class="w-7 h-7"></i>
+                        <span class="hidden sm:inline font-medium">リストへ</span>
+                    </button>
+                    
+                    <div class="text-center flex-1 mx-4">
+                        <div id="current-file-name" class="font-bold text-xl md:text-2xl truncate drop-shadow-md"></div>
+                        <div id="file-counter" class="text-sm text-slate-300 mt-1 font-mono bg-black/40 inline-block px-3 py-1 rounded-full backdrop-blur-sm"></div>
                     </div>
                     
-                    <div className="flex items-center gap-1">
-                      <button 
-                        onClick={(e) => { e.stopPropagation(); removeFile(fileObj.id); }}
-                        className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded transition"
-                        title="削除"
-                      >
-                        <Trash2 size={20} />
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+                    <div class="w-[100px] hidden sm:block"></div> 
+                </div>
             </div>
-          ) : (
-            <div className="text-center py-12 flex flex-col items-center justify-center text-slate-400 bg-white rounded-xl border border-slate-200 border-dashed">
-              <AlertCircle size={48} className="mb-4 opacity-50" />
-              <p>楽譜(PDF)が追加されていません。</p>
+
+            <!-- ボトムUI -->
+            <div id="bottom-ui" class="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-black/80 via-black/50 to-transparent z-20 transition-opacity duration-500 flex justify-between items-end">
+                <div class="text-slate-300 text-sm max-w-[50%] truncate bg-black/40 px-3 py-2 rounded-lg backdrop-blur-sm">
+                    <span class="text-slate-500 mr-2 text-xs font-bold uppercase tracking-wider">Next</span>
+                    <span id="next-file-name"></span>
+                </div>
+                <div id="page-indicator" class="bg-black/60 backdrop-blur-md px-4 py-2 rounded-full text-white font-mono text-lg font-bold border border-white/10 flex items-center">
+                    <!-- Page numbers injected via JS -->
+                </div>
             </div>
-          )}
-
-          {/* 演奏開始フローティングボタン */}
-          {files.length > 0 && (
-            <div className="fixed bottom-6 left-0 right-0 flex justify-center z-10">
-              <button 
-                onClick={() => startViewer(0)}
-                className="bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-600/30 px-8 py-4 rounded-full font-bold text-lg flex items-center transition-transform transform hover:scale-105 active:scale-95"
-              >
-                <Play size={24} className="mr-2" fill="currentColor" />
-                演奏モードを開始
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-
-      {/* 2. ビューア(演奏)モード */}
-      {mode === 'viewer' && (
-        <div className="fixed inset-0 bg-slate-950 flex flex-col justify-center items-center overflow-hidden select-none touch-none">
-          
-          {/* PDF描画キャンバス */}
-          <div className="relative w-full h-full flex justify-center items-center">
-            <canvas 
-              ref={canvasRef} 
-              className="max-w-full max-h-full object-contain bg-white transition-opacity duration-300"
-              style={{ opacity: isLoading ? 0.5 : 1 }}
-            />
-          </div>
-
-          {/* クリック領域 */}
-          <div className="absolute inset-0 flex z-10">
-            <div 
-              className="w-[30%] h-full cursor-pointer" 
-              onClick={(e) => { e.stopPropagation(); goToPrevPage(); }} 
-            />
-            <div 
-              className="w-[70%] h-full cursor-pointer" 
-              onClick={(e) => { e.stopPropagation(); goToNextPage(); }} 
-            />
-          </div>
-
-          {/* トップUI */}
-          <div className={`absolute top-0 left-0 right-0 p-4 bg-gradient-to-b from-black/80 to-transparent z-20 transition-opacity duration-500 ${showUI ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
-            <div className="flex justify-between items-start text-white max-w-7xl mx-auto">
-              <button 
-                onClick={() => setMode('list')} 
-                className="p-3 -ml-3 rounded-full hover:bg-white/20 transition flex items-center backdrop-blur-sm"
-                style={{ pointerEvents: showUI ? 'auto' : 'none' }}
-              >
-                 <ChevronLeft size={28} />
-                 <span className="hidden sm:inline font-medium">リストへ戻る</span>
-              </button>
-              
-              <div className="text-center flex-1 mx-4">
-                 <div className="font-bold text-xl md:text-2xl truncate drop-shadow-md">
-                   {files[currentFileIndex]?.name}
-                 </div>
-                 <div className="text-sm text-slate-300 mt-1 font-mono bg-black/40 inline-block px-3 py-1 rounded-full backdrop-blur-sm">
-                   曲 {currentFileIndex + 1} / {files.length}
-                 </div>
-              </div>
-              
-              <div className="w-[100px] hidden sm:block" /> 
-            </div>
-          </div>
-
-          {/* ボトムUI */}
-          <div className={`absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-black/80 via-black/50 to-transparent z-20 transition-opacity duration-500 flex justify-between items-end ${showUI ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
-            <div className="text-slate-300 text-sm max-w-[50%] truncate bg-black/40 px-3 py-2 rounded-lg backdrop-blur-sm">
-              <span className="text-slate-500 mr-2 text-xs font-bold uppercase tracking-wider">Next</span>
-              {files[currentFileIndex + 1] ? files[currentFileIndex + 1].name : 'End of Setlist'}
-            </div>
-            <div className="bg-black/60 backdrop-blur-md px-4 py-2 rounded-full text-white font-mono text-lg font-bold border border-white/10 flex items-center">
-              <span>{currentPage}</span>
-              <span className="mx-2 text-slate-400 font-normal">/</span>
-              <span className="text-slate-400">{totalPages}</span>
-            </div>
-          </div>
-          
-          {/* ローディング */}
-          {isLoading && (
-            <div className="absolute inset-0 z-50 flex justify-center items-center bg-black/40 backdrop-blur-sm">
-              <div className="bg-slate-900/80 p-6 rounded-2xl flex flex-col items-center">
-                <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent mb-4"></div>
-                <div className="text-white font-medium">楽譜を準備中...</div>
-              </div>
-            </div>
-          )}
-
-          {/* 最後のアラート */}
-          {!isLoading && showUI && currentFileIndex === files.length - 1 && currentPage === totalPages && (
-             <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 bg-black/70 backdrop-blur-md text-white px-6 py-3 rounded-full text-sm font-medium animate-pulse pointer-events-none border border-white/20">
-               セットリストの最後です
-             </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-
-```
             
+            <!-- ローディング -->
+            <div id="loading-spinner" class="hidden absolute inset-0 z-50 flex justify-center items-center bg-black/40 backdrop-blur-sm">
+                <div class="bg-slate-900/80 p-6 rounded-2xl flex flex-col items-center">
+                    <div class="animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent mb-4"></div>
+                    <div class="text-white font-medium">楽譜を準備中...</div>
+                </div>
+            </div>
+
+            <!-- 最後のアラート -->
+            <div id="end-alert" class="hidden absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 bg-black/70 backdrop-blur-md text-white px-6 py-3 rounded-full text-sm font-medium animate-pulse pointer-events-none border border-white/20 z-30">
+                セットリストの最後です
+            </div>
+        </div>
+    </div>
+
+    <!-- アプリケーション・ロジック -->
+    <script>
+        // 状態管理
+        let files = [];
+        let mode = 'list'; // 'list' or 'viewer'
+        let currentFileIndex = 0;
+        let currentPage = 1;
+        let totalPages = 0;
+        let pdfDoc = null;
+        let isLoading = false;
+        let renderTask = null;
+        let sortableList = null;
+        let uiTimeout = null;
+
+        // PDF.jsのWorker設定
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        // 初期化処理
+        document.addEventListener('DOMContentLoaded', () => {
+            // アイコンの初期化
+            lucide.createIcons();
+            
+            // 画面切り替え
+            document.getElementById('init-screen').classList.add('hidden');
+            document.getElementById('app-screen').classList.remove('hidden');
+
+            setupEventListeners();
+        });
+
+        // ==========================================
+        // UIとイベントの設定
+        // ==========================================
+        function setupEventListeners() {
+            // ドラッグ＆ドロップ（ファイルアップロード）
+            const dropZone = document.getElementById('drop-zone');
+            const fileInput = document.getElementById('file-upload');
+
+            dropZone.addEventListener('click', () => fileInput.click());
+            
+            dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropZone.classList.add('bg-blue-100', 'border-blue-500');
+            });
+            
+            dropZone.addEventListener('dragleave', () => {
+                dropZone.classList.remove('bg-blue-100', 'border-blue-500');
+            });
+            
+            dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('bg-blue-100', 'border-blue-500');
+                handleFiles(e.dataTransfer.files);
+            });
+            
+            fileInput.addEventListener('change', (e) => {
+                handleFiles(e.target.files);
+                e.target.value = ''; // 連続で同じファイルを選べるようにリセット
+            });
+
+            // リスト全削除
+            document.getElementById('clear-all-btn').addEventListener('click', () => {
+                if (confirm('すべての曲を削除しますか？')) {
+                    files = [];
+                    updateListUI();
+                }
+            });
+
+            // 演奏モード開始
+            document.getElementById('start-btn').addEventListener('click', () => {
+                startViewer(0);
+            });
+
+            // ビューアの操作
+            document.getElementById('prev-zone').addEventListener('click', (e) => {
+                e.stopPropagation();
+                goToPrevPage();
+            });
+            
+            document.getElementById('next-zone').addEventListener('click', (e) => {
+                e.stopPropagation();
+                goToNextPage();
+            });
+            
+            document.getElementById('back-to-list-btn').addEventListener('click', (e) => {
+                e.stopPropagation();
+                setMode('list');
+            });
+
+            // UIの自動フェードアウト用のイベント
+            window.addEventListener('mousemove', triggerUIShow);
+            window.addEventListener('touchstart', triggerUIShow, { passive: true });
+
+            // リサイズ時の再描画
+            let resizeTimeoutId;
+            window.addEventListener('resize', () => {
+                if (mode !== 'viewer' || !pdfDoc) return;
+                clearTimeout(resizeTimeoutId);
+                resizeTimeoutId = setTimeout(() => {
+                    renderPage(pdfDoc, currentPage);
+                }, 300);
+            });
+
+            // フットペダル・キーボード対応
+            window.addEventListener('keydown', (e) => {
+                if (mode !== 'viewer') return;
+                
+                if (['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter'].includes(e.key)) {
+                    e.preventDefault();
+                    goToNextPage();
+                } else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) {
+                    e.preventDefault();
+                    goToPrevPage();
+                } else if (e.key === 'Escape') {
+                    setMode('list');
+                }
+            });
+        }
+
+        // ==========================================
+        // リスト管理
+        // ==========================================
+        function handleFiles(fileList) {
+            const selectedFiles = Array.from(fileList).filter(f => f.type === 'application/pdf');
+            if (selectedFiles.length === 0) return;
+
+            const newFiles = selectedFiles.map(f => ({
+                id: crypto.randomUUID(),
+                file: f,
+                name: f.name.replace('.pdf', '')
+            }));
+            
+            files = [...files, ...newFiles];
+            updateListUI();
+        }
+
+        function updateListUI() {
+            const emptyState = document.getElementById('empty-state');
+            const listContainer = document.getElementById('list-container');
+            const startBtn = document.getElementById('start-btn-container');
+            const listTitle = document.getElementById('list-title');
+
+            if (files.length === 0) {
+                emptyState.classList.remove('hidden');
+                listContainer.classList.add('hidden');
+                startBtn.classList.add('hidden');
+                return;
+            }
+
+            emptyState.classList.add('hidden');
+            listContainer.classList.remove('hidden');
+            startBtn.classList.remove('hidden');
+            listTitle.textContent = `セットリスト (${files.length}曲)`;
+
+            renderSetlist();
+        }
+
+        function renderSetlist() {
+            const ul = document.getElementById('setlist');
+            ul.innerHTML = '';
+
+            files.forEach((f, index) => {
+                const li = document.createElement('li');
+                li.className = "p-3 sm:p-4 flex items-center justify-between bg-white group";
+                li.innerHTML = `
+                    <div class="flex items-center flex-1 min-w-0 mr-4 cursor-grab active:cursor-grabbing drag-handle">
+                        <div class="text-slate-300 mr-2 hover:text-slate-500">
+                            <i data-lucide="grip-vertical" class="w-5 h-5"></i>
+                        </div>
+                        <div class="w-6 text-right text-slate-400 font-mono text-sm mr-3 select-none">${index + 1}.</div>
+                        <i data-lucide="file-text" class="text-blue-400 mr-3 w-5 h-5 flex-shrink-0"></i>
+                        <span class="font-medium text-slate-700 truncate select-none">${f.name}</span>
+                    </div>
+                    <button class="delete-btn p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded transition" data-index="${index}">
+                        <i data-lucide="trash-2" class="w-5 h-5"></i>
+                    </button>
+                `;
+                ul.appendChild(li);
+            });
+
+            // 削除ボタンのイベント
+            document.querySelectorAll('.delete-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const idx = parseInt(e.currentTarget.getAttribute('data-index'));
+                    files.splice(idx, 1);
+                    updateListUI();
+                });
+            });
+
+            // 新しく追加されたアイコンを描画
+            lucide.createIcons();
+
+            // SortableJS (ドラッグ＆ドロップ) の初期化
+            if (sortableList) {
+                sortableList.destroy();
+            }
+            sortableList = new Sortable(ul, {
+                animation: 150,
+                handle: '.drag-handle', // グリップアイコンの周りだけつかめるように
+                onEnd: function (evt) {
+                    // 配列の順番を更新
+                    const element = files[evt.oldIndex];
+                    files.splice(evt.oldIndex, 1);
+                    files.splice(evt.newIndex, 0, element);
+                    // 番号を振り直すために再描画
+                    renderSetlist();
+                }
+            });
+        }
+
+
+        // ==========================================
+        // ビューアロジック (PDF処理)
+        // ==========================================
+        function setMode(newMode) {
+            mode = newMode;
+            if (mode === 'list') {
+                document.getElementById('list-view').classList.remove('hidden');
+                document.getElementById('viewer-view').classList.add('hidden');
+                document.getElementById('viewer-view').classList.remove('flex');
+            } else {
+                document.getElementById('list-view').classList.add('hidden');
+                document.getElementById('viewer-view').classList.remove('hidden');
+                document.getElementById('viewer-view').classList.add('flex');
+                triggerUIShow();
+            }
+        }
+
+        async function startViewer(startIndex) {
+            if (files.length === 0) return;
+            currentFileIndex = startIndex;
+            setMode('viewer');
+            await loadPdf(files[currentFileIndex].file, 1);
+        }
+
+        async function loadPdf(file, pageToLoad = 1) {
+            setLoadingState(true);
+            try {
+                const arrayBuffer = await file.arrayBuffer();
+                const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+                pdfDoc = await loadingTask.promise;
+                
+                totalPages = pdfDoc.numPages;
+                currentPage = pageToLoad === 'last' ? totalPages : pageToLoad;
+                
+                await renderPage(pdfDoc, currentPage);
+                updateViewerUI();
+            } catch (err) {
+                console.error("PDF load error:", err);
+                alert("PDFの読み込みに失敗しました。");
+                setMode('list');
+            } finally {
+                setLoadingState(false);
+            }
+        }
+
+        async function renderPage(doc, pageNum) {
+            if (!doc) return;
+            const canvas = document.getElementById('pdf-canvas');
+            const ctx = canvas.getContext('2d');
+
+            if (renderTask) {
+                await renderTask.cancel();
+            }
+
+            try {
+                const page = await doc.getPage(pageNum);
+                const viewport = page.getViewport({ scale: 1 });
+                const container = canvas.parentElement;
+                
+                const padding = 20; 
+                const scale = Math.min(
+                    (container.clientWidth - padding) / viewport.width,
+                    (container.clientHeight - padding) / viewport.height
+                );
+                
+                const dpr = window.devicePixelRatio || 1;
+                const scaledViewport = page.getViewport({ scale: scale * dpr });
+
+                canvas.width = scaledViewport.width;
+                canvas.height = scaledViewport.height;
+                canvas.style.width = `${scaledViewport.width / dpr}px`;
+                canvas.style.height = `${scaledViewport.height / dpr}px`;
+
+                const renderContext = {
+                    canvasContext: ctx,
+                    viewport: scaledViewport
+                };
+                
+                renderTask = page.render(renderContext);
+                await renderTask.promise;
+            } catch (err) {
+                if (err.name !== 'RenderingCancelledException') {
+                    console.error('Render error:', err);
+                }
+            }
+        }
+
+        async function goToNextPage() {
+            if (isLoading) return;
+            
+            if (currentPage < totalPages) {
+                currentPage++;
+                await renderPage(pdfDoc, currentPage);
+                updateViewerUI();
+            } else if (currentFileIndex < files.length - 1) {
+                currentFileIndex++;
+                await loadPdf(files[currentFileIndex].file, 1);
+            } else {
+                // 最後の場合はUIを表示して知らせる
+                triggerUIShow();
+            }
+        }
+
+        async function goToPrevPage() {
+            if (isLoading) return;
+            
+            if (currentPage > 1) {
+                currentPage--;
+                await renderPage(pdfDoc, currentPage);
+                updateViewerUI();
+            } else if (currentFileIndex > 0) {
+                currentFileIndex--;
+                await loadPdf(files[currentFileIndex].file, 'last');
+            }
+        }
+
+        // ==========================================
+        // UIの表示制御
+        // ==========================================
+        function updateViewerUI() {
+            // ヘッダー情報
+            document.getElementById('current-file-name').textContent = files[currentFileIndex].name;
+            document.getElementById('file-counter').textContent = `曲 ${currentFileIndex + 1} / ${files.length}`;
+            
+            // 次の曲
+            const nextFile = files[currentFileIndex + 1];
+            document.getElementById('next-file-name').textContent = nextFile ? nextFile.name : 'End of Setlist';
+            
+            // ページ番号
+            document.getElementById('page-indicator').innerHTML = `<span>${currentPage}</span><span class="mx-2 text-slate-400 font-normal">/</span><span class="text-slate-400">${totalPages}</span>`;
+
+            // 最後のアラート
+            const endAlert = document.getElementById('end-alert');
+            if (currentFileIndex === files.length - 1 && currentPage === totalPages) {
+                endAlert.classList.remove('hidden');
+            } else {
+                endAlert.classList.add('hidden');
+            }
+        }
+
+        function setLoadingState(loading) {
+            isLoading = loading;
+            const spinner = document.getElementById('loading-spinner');
+            const canvas = document.getElementById('pdf-canvas');
+            
+            if (loading) {
+                spinner.classList.remove('hidden');
+                canvas.style.opacity = '0.5';
+            } else {
+                spinner.classList.add('hidden');
+                canvas.style.opacity = '1';
+            }
+        }
+
+        function triggerUIShow() {
+            if (mode !== 'viewer') return;
+            
+            const topUi = document.getElementById('top-ui');
+            const bottomUi = document.getElementById('bottom-ui');
+            
+            topUi.classList.remove('opacity-0', 'pointer-events-none');
+            bottomUi.classList.remove('opacity-0', 'pointer-events-none');
+            
+            clearTimeout(uiTimeout);
+            uiTimeout = setTimeout(() => {
+                topUi.classList.add('opacity-0', 'pointer-events-none');
+                bottomUi.classList.add('opacity-0', 'pointer-events-none');
+            }, 3000);
+        }
+    </script>
+</body>
+</html>
